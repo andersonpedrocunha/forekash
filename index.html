@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1795192197"/>
+  <meta name="fk-build" content="forekash-v1796069007"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -7415,6 +7415,9 @@
     /* Menu 3-pontos do Extrato (Editar/Cobrança/NF) */
     .ext-pop-menu{position:fixed;z-index:10000;background:#fff;border:1px solid #E2E8F0;border-radius:9px;box-shadow:0 10px 30px rgba(15,23,42,.15);padding:5px;min-width:230px;animation:extPopIn .15s ease}
     @keyframes extPopIn{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+    /* Abrindo para cima, o movimento vem de baixo — senão parece que saltou. */
+    .ext-pop-menu.para-cima{animation-name:extPopInCima}
+    @keyframes extPopInCima{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
     .ext-pop-item{display:flex;align-items:center;gap:9px;width:100%;padding:9px 11px;background:transparent;border:none;cursor:pointer;font-family:inherit;font-size:.82rem;color:#0F172A;border-radius:6px;text-align:left;font-weight:500;transition:background .1s}
     .ext-pop-item:hover{background:#F1F5F9}
     .ext-pop-item svg{flex-shrink:0;stroke-linecap:round;stroke-linejoin:round}
@@ -91669,7 +91672,39 @@ function extRowMenu(ev, id, isEntradaFlag){
       '</span>' +
     '</button>' : '');
   document.body.appendChild(menu);
+  _extPopPosicionar(menu, rect);
   setTimeout(() => document.addEventListener('click', _extCloseAllMenus, { once:true }), 0);
+}
+
+/* ══ O MENU TEM QUE CABER NA JANELA ═══════════════════════════════════
+   Ele é `position: fixed` e nascia sempre 4px abaixo do botão, com a
+   largura chutada em 240. Na última linha da tabela isso jogava o menu
+   para fora da borda de baixo, e as opções do fim — justamente "Emitir
+   cobrança" e "Emitir nota fiscal" — ficavam inalcançáveis, sem scroll
+   que as trouxesse de volta.
+
+   Agora mede depois de inserir: se não couber embaixo, abre para cima; se
+   não couber dos dois lados, encosta na borda com folga. A largura sai do
+   próprio elemento em vez do número mágico. Mesmo tratamento que o tooltip
+   de fórmula já fazia. */
+function _extPopPosicionar(menu, rect){
+  const FOLGA = 8;
+  const r = menu.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const vw = window.innerWidth  || document.documentElement.clientWidth;
+
+  let top = rect.bottom + 4;
+  if(top + r.height > vh - FOLGA){
+    const acima = rect.top - 4 - r.height;
+    if(acima >= FOLGA){ top = acima; menu.classList.add('para-cima'); }
+    else top = Math.max(FOLGA, vh - FOLGA - r.height);
+  }
+  let left = rect.right - r.width;
+  if(left + r.width > vw - FOLGA) left = vw - FOLGA - r.width;
+  if(left < FOLGA) left = FOLGA;
+
+  menu.style.top  = top  + 'px';
+  menu.style.left = left + 'px';
 }
 function _extCloseAllMenus(){
   const m = document.getElementById('ext-pop-menu-active');
