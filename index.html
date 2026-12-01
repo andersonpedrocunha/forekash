@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796069594"/>
+  <meta name="fk-build" content="forekash-v1796150631"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -85888,6 +85888,11 @@ function _extItemAdd(){
 // Cada retenção: { tipo, label, aliquota?, valor, descricao? }
 // ════════════════════════════════════════════════════════════════════
 let _extRetencoes = [];
+/* A LISTA CARREGOU? Salvar escreve o painel por cima do lançamento, então
+   precisa saber se o painel chegou a existir. Sem isto, um modal que nem
+   desenhou a seção (transferência) ou que tropeçou ao montá-la apagaria no
+   escuro uma retenção que ninguém viu. */
+let _extRetencoesOk = false;
 const _EXT_RET_PRESETS = {
   pis:    { label:'PIS',    aliq:0.65, contraparte:'Receita Federal' },
   cofins: { label:'COFINS', aliq:3.00, contraparte:'Receita Federal' },
@@ -88417,6 +88422,7 @@ function extOpenModal(tipo, editId){
      o save procuraria um lançamento `viag:…` que nunca existiu. */
   const _ehViagem = (typeof editId === 'string' && editId.startsWith('viag:'));
   _extEditingId = (_ehCopia || _ehViagem) ? null : (editId || null);
+  _extRetencoesOk = false;   // só a montagem da seção levanta de novo
   _extOrigemPendente = null;
   const old = document.getElementById('ext-modal-ov');
   if(old) old.remove();
@@ -89020,7 +89026,8 @@ function extOpenModal(tipo, editId){
         contraparte: r.contraparte || ''
       })) : [];
       _extRetencaoRender();
-    }catch(_){ _extRetencoes = []; }
+      _extRetencoesOk = true;
+    }catch(_){ _extRetencoes = []; _extRetencoesOk = false; }
   }
   /* A trava roda ANTES de a lista de itens ser desenhada, então descrição,
      valor, categoria e fornecedor de cada item escapavam dela: o aviso dizia
@@ -90706,6 +90713,37 @@ function extSaveModal(tipo, comSerieForcado){
       const _compFinal  = (anexoComp || []).concat(_soNoBanco(l.comprovante));
       if(_anexoFinal.length) l.anexo = _anexoFinal; else delete l.anexo;
       if(_compFinal.length)  l.comprovante = _compFinal; else delete l.comprovante;
+      /* RETENÇÃO SÓ ERA GRAVADA AO NASCER.
+
+         Terceira vez que este ramo esquece um campo que o de criação grava:
+         o anexo e o `slackTrack`, logo acima, contam a mesma história. Esta
+         doeu mais. Preencher PIS, COFINS, IRRF e CSLL, salvar, e o modal
+         reabrir dizendo "Nenhuma" — e como `_extRetTotal` devolve zero sem
+         a lista, `_extValorCaixa` seguia andando com o bruto. A dedução não
+         sumia só da tela: sumia da conta.
+
+         Escreve o painel por cima nos dois sentidos. Ele nasce com o que o
+         lançamento já tinha, então salvar sem mexer é inócuo; e esvaziar a
+         lista passa a apagar de verdade, que antes também não acontecia. */
+      if(_extRetencoesOk){
+        try{
+          const _rets = (Array.isArray(_extRetencoes) ? _extRetencoes : [])
+            .map(r => ({ id: r.id, tipo: r.tipo, label: r.label || r.tipo,
+                         aliquota: parseFloat(r.aliquota) || 0,
+                         valor: parseFloat(r.valor) || 0,
+                         contraparte: r.contraparte || '' }))
+            .filter(r => r.valor > 0.005);
+          if(_rets.length){
+            l.retencoes = _rets;
+            /* `valor` continua sendo o BRUTO — é base de imposto e de
+               comissão. O líquido é derivado, e quem anda com ele é o caixa. */
+            l.valorBruto = valor;
+            l.valorLiquido = valor - _rets.reduce((a2, r) => a2 + r.valor, 0);
+          } else {
+            delete l.retencoes; delete l.valorBruto; delete l.valorLiquido;
+          }
+        }catch(e){ console.warn('[ext] retenções:', e && e.message); }
+      }
       if(status === 'pago' && !l.dataPagamento) l.dataPagamento = data;
       if(status !== 'pago') l.dataPagamento = '';
       if(_parcId && _parcN){
@@ -91126,6 +91164,7 @@ function _extSnap(l){
     notas:       (l && l.notas) || '',
     tags:        (l && Array.isArray(l.tags)) ? l.tags.join(' ') : '',
     subcategoria:(l && l.subcategoria) || '',
+    retencao: (typeof _extRetTotal === 'function') ? _extRetTotal(l) : 0,
     nAnexo: (l && Array.isArray(l.anexo)) ? l.anexo.length : ((l && l.anexo) ? 1 : 0),
     /* NOMES, e não só a contagem. Contar não enxerga troca: tirar um arquivo
        e pôr outro no mesmo salvar dá diferença zero, e o histórico ficava
@@ -91167,6 +91206,11 @@ function _extDiffTexto(a, b){
     m.push('tags ' + (a.tags || '—') + ' → ' + (b.tags || '—'));
   if(dif(a.subcategoria, b.subcategoria))
     m.push('subcategoria ' + (a.subcategoria || '—') + ' → ' + (b.subcategoria || '—'));
+  /* A dedução entra no histórico porque muda o que cai na conta, não o que
+     está escrito na nota. Sem esta linha, tirar R$ 78,75 de retenção era uma
+     alteração invisível: o valor do lançamento não se mexe. */
+  if(Math.abs((a.retencao || 0) - (b.retencao || 0)) > 0.005)
+    m.push('retenção ' + _extEvMoeda(a.retencao || 0) + ' → ' + _extEvMoeda(b.retencao || 0));
   /* O nome do arquivo ENTRA no registro: "anexo adicionado" não diz qual, e
      num lançamento com boleto, nota e comprovante é exatamente o que se quer
      saber meses depois. */
