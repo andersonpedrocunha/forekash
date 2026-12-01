@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796151181"/>
+  <meta name="fk-build" content="forekash-v1796154779"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -94168,6 +94168,36 @@ function _extFornPorNome(nome){
 }
 try{ window._extFornPorNome = _extFornPorNome; }catch(_){}
 
+/* CLIENTE PELO NOME, NA LISTA DA RECEITA.
+
+   São dois cadastros no app: `pessoas.registry`, que é de quem a gente paga,
+   e `receita.clientes`, que é de quem paga a gente. Quem só olha o primeiro
+   não acha cliente nenhum que tenha nascido pela Receita — e hoje mais da
+   metade dos clientes ativos só existe desse lado.
+
+   Mesma normalização do `_extFornPorNome`, pra que "G MULLER" encontre
+   "G MULLER SERVICOS EDUCACIONAIS LTDA" igual dos dois lados. Sem o chute da
+   primeira palavra: são poucos clientes e trocar um pelo outro aqui mudaria
+   de quem é o dinheiro. */
+function _extCliReceitaPorNome(nome){
+  try{
+    const alvo = String(nome || '').trim();
+    if(!alvo) return null;
+    const lista = (typeof receita !== 'undefined' && receita && Array.isArray(receita.clientes))
+      ? receita.clientes.filter(Boolean) : [];
+    if(!lista.length) return null;
+    const nomesDe = c => [c.nome, c.razaoSocial].filter(x => String(x || '').trim());
+    const baixo = alvo.toLowerCase();
+    let achado = lista.find(c => nomesDe(c).some(n => String(n).trim().toLowerCase() === baixo));
+    if(achado) return achado;
+    if(typeof _extFornNorm !== 'function') return null;
+    const norm = _extFornNorm(alvo);
+    if(!norm) return null;
+    return lista.find(c => nomesDe(c).some(n => _extFornNorm(n) === norm)) || null;
+  }catch(_){ return null; }
+}
+try{ window._extCliReceitaPorNome = _extCliReceitaPorNome; }catch(_){}
+
 function _extResolveFornId(it){
   if(!it) return '';
   // Forma direta: o próprio item já tem fornecedorId (preenchido pelo _extCollect)
@@ -94488,12 +94518,24 @@ function extBaixaOpen(id){
     formaOpts += '<option value="' + _extEsc(f) + '"' + (f === formaCur ? ' selected' : '') + '>' + _extEsc(f) + '</option>';
   }
 
-  // Valor: já pago ou padrão = valor da parcela
-  const valorOrig = parseFloat(it.valor) || 0;
+  /* RETENÇÃO NÃO É PAGAMENTO A MENOS.
+
+     A nota diz 1.250,00, o cliente retém 78,75 de PIS/COFINS/IRRF/CSLL e
+     deposita 1.171,25. Este campo lia `it.valor`, o BRUTO — e aí nenhuma das
+     duas saídas era verdade: digitar o que caiu na conta virava "pagamento
+     parcial · saldo em aberto", e aceitar o bruto creditava 78,75 que nunca
+     entraram. A lista e os KPIs já andam com `_extValorCaixa`; só a baixa,
+     que é justo onde o dinheiro é declarado, continuava no bruto.
+
+     O bruto não some: vira o `?` ao lado do rótulo e a linha do rodapé. */
+  const _vBrutoBx = parseFloat(it.valor) || 0;
+  const _vRetBx = (typeof _extRetTotal === 'function') ? _extRetTotal(it) : 0;
+  const valorOrig = (typeof _extValorCaixa === 'function') ? _extValorCaixa(it) : _vBrutoBx;
   const today = new Date();
   const dataDefault = it.dataPagamento || (today.getFullYear() + '-' + String(today.getMonth()+1).padStart(2,'0') + '-' + String(today.getDate()).padStart(2,'0'));
 
-  _extBaixaCtx = { id, isEntrada, ehTransf, valorOrig, blocked: _ctxBlocked, blockedMsg: _ctxBlockedMsg };
+  _extBaixaCtx = { id, isEntrada, ehTransf, valorOrig, vRet: _vRetBx, vBruto: _vBrutoBx,
+                   blocked: _ctxBlocked, blockedMsg: _ctxBlockedMsg };
   const old = document.getElementById('ext-baixa-ov');
   if(old) old.remove();
   const ov = document.createElement('div');
@@ -94517,6 +94559,15 @@ function extBaixaOpen(id){
   if(!fornIdAtual && it.contraparte){
     const fr = _extFornPorNome(it.contraparte);
     if(fr){ fornIdAtual = fr.id; chipFornNome = fr.nome || ''; }
+  }
+  /* Numa ENTRADA, o cadastro que importa é o de clientes. Ele só RECONHECE:
+     mostra a razão social e para de pedir cadastro. Não escreve
+     `fornecedorId` com o id do cliente — as duas numerações são
+     independentes, e casá-las por engano trocaria uma pessoa por outra. */
+  let cliReceita = null;
+  if(!fornIdAtual && isEntrada && it.contraparte){
+    cliReceita = _extCliReceitaPorNome(it.contraparte);
+    if(cliReceita) chipFornNome = cliReceita.razaoSocial || cliReceita.nome || chipFornNome;
   }
   // Fallback final: chipNome usa contraparte se não tiver fornecedor cadastrado
   const chipNome = chipFornNome || it.contraparte || '';
@@ -94557,7 +94608,15 @@ function extBaixaOpen(id){
        são o mesmo número em 99% das vezes, e dois campos iguais lado a lado só
        fazem o olho procurar a diferença que não existe. Fica escondido, mas no
        DOM: o cálculo do total lê por id. */
-    +       '<div class="field"' + (ehTransf ? ' style="display:none"' : '') + '><label>' + lblValorOrig + '</label>'
+    +       '<div class="field"' + (ehTransf ? ' style="display:none"' : '') + '><label>' + lblValorOrig
+    /* O número aqui deixou de ser o da nota. Sem dizer por quê, ele vira um
+       valor que não bate com nada que a pessoa tem na mão. */
+    +         (_vRetBx > 0.005
+                ? ' <span class="help" title="A nota é de R$ ' + fmtN(_vBrutoBx)
+                  + ' e R$ ' + fmtN(_vRetBx) + ' são retidos na fonte. Na conta anda a '
+                  + 'diferença, R$ ' + fmtN(valorOrig) + ' — é ela que se confirma aqui.">?</span>'
+                : '')
+    +         '</label>'
     +         '<div class="ext-baixa-money is-readonly"><span class="prefix">R$</span><input type="text" id="ext-bx-orig" value="' + fmtN(valorOrig) + '" disabled></div>'
     +       '</div>'
     +       '<div class="field"><label>' + lblData + ' <span class="req">*</span></label>'
@@ -94570,7 +94629,7 @@ function extBaixaOpen(id){
     +         '<select id="ext-bx-conta">' + contaOpts + '</select>'
     +       '</div>'
     +     '</div>'
-    +     ((fornIdAtual || ehTransf)
+    +     ((fornIdAtual || cliReceita || ehTransf)
           ? '' // fornecedor cadastrado, ou transferência (que não tem fornecedor)
           : '<div class="ext-baixa-row" style="grid-template-columns:1fr;margin-top:12px">'
             + '<div class="field">'
@@ -94677,8 +94736,13 @@ function _extBaixaCalcTotal(){
                             : 'ℹ Valor maior que o original (juros/multa cobertos).';
       elH.style.color = '#86EFAC';
     } else {
+      const _ret = (_extBaixaCtx && _extBaixaCtx.vRet) || 0;
       elH.textContent = _tr ? 'Valor integral · a transferência será encerrada.'
-                            : 'Quitação total · esta parcela será encerrada.';
+                            : ('Quitação total · esta parcela será encerrada.'
+                               + (_ret > 0.005
+                                   ? ' Retido na fonte: R$ ' + _ret.toFixed(2).replace('.', ',')
+                                     + ' — não entra na conta e não fica em aberto.'
+                                   : ''));
       elH.style.color = '#94A3B8';
     }
   }
