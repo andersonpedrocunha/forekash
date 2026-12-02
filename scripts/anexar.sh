@@ -6,17 +6,28 @@
 # Exemplo (dois documentos no mesmo lançamento):
 #   ./scripts/anexar.sh 984 anexo ~/Downloads/NFSe.pdf 984 comprovante ~/Downloads/boleto.pdf
 #
-# O segredo vem do ambiente e NUNCA aparece na tela nem no histórico do shell:
-#   FK_INGEST_TOKEN=... ./scripts/anexar.sh ...
-# ou, se já estiver exportado na sessão, só rodar.
+# O segredo sai do Keychain (item "forekash-ingest") ou de FK_INGEST_TOKEN no
+# ambiente. Nunca de arquivo, nunca da linha de comando — linha de comando fica
+# no histórico do shell.
 set -u
 set -o pipefail
 
 BASE="${FK_BASE:-https://forekash.com.br}"
 
+# Segredo: primeiro o ambiente, depois o Keychain do macOS. O Keychain existe
+# porque cada aba nova perde o export — e porque arquivo em texto puro na pasta
+# do projeto um dia entra num commit.
 if [ -z "${FK_INGEST_TOKEN:-}" ]; then
-  echo "falta FK_INGEST_TOKEN no ambiente." >&2
-  echo "   export FK_INGEST_TOKEN=\$(...)   # o mesmo valor que está no wrangler secret" >&2
+  FK_INGEST_TOKEN="$(security find-generic-password -s forekash-ingest -w 2>/dev/null || true)"
+fi
+
+if [ -z "${FK_INGEST_TOKEN:-}" ]; then
+  echo "não achei o segredo." >&2
+  echo "" >&2
+  echo "guarde uma vez no Keychain (mesmo valor que está no wrangler secret):" >&2
+  echo "  security add-generic-password -U -s forekash-ingest -a \"\$USER\" -w" >&2
+  echo "" >&2
+  echo "ou use só nesta aba:  export FK_INGEST_TOKEN=..." >&2
   exit 2
 fi
 
