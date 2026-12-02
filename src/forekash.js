@@ -903,17 +903,33 @@ export async function criarLancamento(env, dados, quem){
      choque com um ignorado não é conflito nenhum no banco — só vira dano
      depois, no navegador, quando as duas listas voltam juntas. */
   for(let tentativa = 0; tentativa < 4; tentativa++){
-    const topos = await Promise.all(['extrato_lancamentos', 'extrato_ignorados'].map(t =>
+    // O id tem que passar do maior das DUAS tabelas: reaproveitar um local_id de
+    // linha ignorada ressuscita o lançamento que o usuário mandou sumir.
+    //
+    // E elas não se consultam igual. Em extrato_lancamentos local_id é inteiro,
+    // então order=local_id.desc dá o maior de verdade. Em extrato_ignorados a
+    // coluna é TEXTO, e aí a ordenação é alfabética: "999" vem antes de "8958",
+    // o topo volta menor que o real e o próximo id nasce colidindo. Por isso
+    // essa segunda lista vem inteira e o máximo sai aqui, numérico.
+    const [rLanc, rIgn] = await Promise.all([
       fetch(env.SUPABASE_URL +
-        `/rest/v1/${t}?org_id=eq.${org}&select=local_id&order=local_id.desc&limit=1`,
-        { headers: base })));
-    if(!topos[0].ok) throw new Error('Supabase leu mal o último id: ' + topos[0].status);
+        `/rest/v1/extrato_lancamentos?org_id=eq.${org}&select=local_id&order=local_id.desc&limit=1`,
+        { headers: base }),
+      fetch(env.SUPABASE_URL +
+        `/rest/v1/extrato_ignorados?org_id=eq.${org}&select=local_id`,
+        { headers: base })
+    ]);
+    if(!rLanc.ok) throw new Error('Supabase leu mal o último id: ' + rLanc.status);
+
     let maior = 0;
-    for(const r0 of topos){
-      if(!r0.ok) continue;                 // ignorados pode nem existir nesta org
-      const topo = await r0.json();
-      const n = (topo[0] && parseInt(topo[0].local_id, 10)) || 0;
-      if(n > maior) maior = n;
+    const topo = await rLanc.json();
+    if(topo[0]) maior = parseInt(topo[0].local_id, 10) || 0;
+
+    if(rIgn.ok){                           // ignorados pode nem existir nesta org
+      for(const linhaIgn of await rIgn.json()){
+        const n = parseInt(linhaIgn && linhaIgn.local_id, 10);
+        if(n > maior) maior = n;
+      }
     }
     const proximo = maior + 1 + tentativa;
 
@@ -948,6 +964,13 @@ export async function criarLancamento(env, dados, quem){
            `dataVencimento || data` em toda parte; sem ela, o lançamento
            existe mas vence no dia em que foi criado. */
         dataVencimento: dados.dataVencimento || dados.data,
+        /* `documento` no metadata, E a coluna numero_documento acima, porque os
+           dois lados existem e não são o mesmo campo: a coluna vira
+           `l.numeroDocumento`, que outros módulos usam, mas o campo "Nº do
+           Documento" do modal do Extrato lê `l.documento`, que só existe no
+           metadata. Gravar só a coluna deixa o número no banco e o campo vazio
+           na tela. */
+        documento: dados.numeroDocumento || '',
         eventos: [{
           a: 1,
           t: new Date().toISOString(),
