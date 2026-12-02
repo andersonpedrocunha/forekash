@@ -775,7 +775,20 @@ function ingestAutorizado(request, env){
 }
 
 const ING_TETO  = 25 * 1024 * 1024;            // mesmo teto do app
-const ING_TIPOS = /^(application\/pdf|image\/(png|jpeg|gif|webp)|text\/plain|text\/xml|application\/xml)$/i;
+// Formatos de documento que a empresa realmente recebe. Office entra porque
+// contrato e planilha chegam em .docx/.xlsx; executável e arquivo compactado
+// ficam de fora de propósito — anexo aqui é documento, não distribuição.
+const ING_TIPOS = new RegExp('^(' + [
+  'application/pdf',
+  'image/(png|jpeg|gif|webp)',
+  'text/(plain|xml|csv)',
+  'application/xml',
+  'application/msword',
+  'application/vnd\\.ms-excel',
+  'application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document',
+  'application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet',
+  'application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation'
+].join('|') + ')$', 'i');
 const ING_EV_MAX = 30;                          // mesmo corte do `_EXT_EV_MAX`
 
 /* Mesma normalização do `_fkAnexoSlug` no app: o caminho no bucket é ASCII,

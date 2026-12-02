@@ -44,7 +44,13 @@ tipo_de() {
     gif)        echo image/gif ;;
     webp)       echo image/webp ;;
     xml)        echo application/xml ;;
-    txt|csv)    echo text/plain ;;
+    txt)        echo text/plain ;;
+    csv)        echo text/csv ;;
+    doc)        echo application/msword ;;
+    xls)        echo application/vnd.ms-excel ;;
+    docx)       echo application/vnd.openxmlformats-officedocument.wordprocessingml.document ;;
+    xlsx)       echo application/vnd.openxmlformats-officedocument.spreadsheetml.sheet ;;
+    pptx)       echo application/vnd.openxmlformats-officedocument.presentationml.presentation ;;
     *)          echo '' ;;
   esac
 }
