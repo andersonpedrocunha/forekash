@@ -744,6 +744,119 @@ async function servirApp(request, env, url){
   return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   DOCUMENTO QUE VIRA ANEXO, DE FORA DA ABA
+   ═══════════════════════════════════════════════════════════════════════
+   Dentro do app o arquivo sobe pro bucket `anexos` com a sessão de quem está
+   logado, e a linha guarda só um ponteiro de ~150 bytes. Fora do navegador
+   não existe essa sessão — e a saída que sobrava era o modo legado, o PDF em
+   base64 dentro da própria linha. O JSON do Extrato já passa de 5 MB; é
+   exatamente assim que a cota do localStorage estoura, a gravação inteira é
+   recusada e o lançamento some no F5 seguinte.
+
+   Esta rota dá o caminho de fora com o mesmo destino de dentro.
+
+   A trava é um segredo só dela, `FK_INGEST_TOKEN`. Sem ele configurado a rota
+   não responde — falha fechada, nunca aberta por esquecimento. Ele autoriza
+   escrever no Extrato da casa, então vale o cuidado de uma chave de banco: é
+   o único gate, não há sessão de usuário por trás.                          */
+function ingestAutorizado(request, env){
+  const esperado = String(env.FK_INGEST_TOKEN || '');
+  /* Segredo curto não é segredo. Abaixo disto a rota se recusa a existir, em
+     vez de aceitar um token que se adivinha. */
+  if(esperado.length < 32) return false;
+  const veio = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if(veio.length !== esperado.length) return false;
+  /* Tempo constante: sair no primeiro byte diferente conta, pra quem mede,
+     quantos bytes já estavam certos. */
+  let dif = 0;
+  for(let i = 0; i < esperado.length; i++) dif |= veio.charCodeAt(i) ^ esperado.charCodeAt(i);
+  return dif === 0;
+}
+
+const ING_TETO  = 25 * 1024 * 1024;            // mesmo teto do app
+const ING_TIPOS = /^(application\/pdf|image\/(png|jpeg|gif|webp)|text\/plain|text\/xml|application\/xml)$/i;
+const ING_EV_MAX = 30;                          // mesmo corte do `_EXT_EV_MAX`
+
+/* Mesma normalização do `_fkAnexoSlug` no app: o caminho no bucket é ASCII,
+   sem espaço e sem acento, e guarda o fim do nome, que é onde mora o número
+   do documento. */
+function ingSlug(nome){
+  return String(nome || 'arquivo')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '-').replace(/-+/g, '-').slice(-80);
+}
+
+async function anexarDocumento(request, env){
+  const org  = env.FOREKASH_ORG_ID;
+  const base = { apikey: env.SUPABASE_SERVICE_KEY,
+                 Authorization: 'Bearer ' + env.SUPABASE_SERVICE_KEY };
+  const ruim = (erro, status) => Response.json({ ok:false, erro }, { status });
+
+  const localId = parseInt(request.headers.get('x-fk-local-id') || '', 10);
+  if(!(localId > 0)) return ruim('x-fk-local-id ausente ou inválido', 400);
+
+  const campo = (request.headers.get('x-fk-campo') || 'anexo').toLowerCase();
+  if(campo !== 'anexo' && campo !== 'comprovante')
+    return ruim('x-fk-campo: use anexo ou comprovante', 400);
+
+  /* O nome vai em cabeçalho percent-encoded, não na query: nome de arquivo
+     identifica documento, e query entra em log de servidor. */
+  let nome;
+  try{ nome = decodeURIComponent(request.headers.get('x-fk-nome') || '').trim() || 'arquivo'; }
+  catch(_){ return ruim('x-fk-nome mal codificado', 400); }
+
+  const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if(!ING_TIPOS.test(tipo)) return ruim('tipo não aceito: ' + (tipo || '(vazio)'), 415);
+
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if(!bytes.length)        return ruim('corpo vazio', 400);
+  if(bytes.length > ING_TETO) return ruim('arquivo acima de 25 MB', 413);
+
+  /* A LINHA PRIMEIRO. Subir o arquivo pra depois descobrir que o lançamento
+     não existe deixa no bucket um órfão que ninguém vai procurar. */
+  const rLin = await fetch(env.SUPABASE_URL +
+    `/rest/v1/extrato_lancamentos?org_id=eq.${org}&local_id=eq.${localId}&select=metadata,descricao`,
+    { headers: base });
+  if(!rLin.ok) return ruim('Supabase recusou a leitura: ' + rLin.status, 502);
+  const linhas = await rLin.json();
+  if(!linhas.length) return ruim('lançamento ' + localId + ' não existe nesta org', 404);
+
+  const caminho = org + '/documento/' + Date.now() + '-' +
+                  Math.random().toString(36).slice(2, 8) + '-' + ingSlug(nome);
+  const rUp = await fetch(env.SUPABASE_URL + '/storage/v1/object/anexos/' + caminho, {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': tipo, 'cache-control': '3600' }, base),
+    body: bytes
+  });
+  if(!rUp.ok) return ruim('o bucket recusou: ' + (await rUp.text()).slice(0, 200), 502);
+
+  /* Mesmo objeto que o `fkAnexoIngest` grava no app. `storage:'sb'` é o que
+     faz o `fkAnexoUrl` pedir link assinado em vez de procurar `dataUrl`. */
+  const ponteiro = { path: caminho, name: nome, type: tipo, size: bytes.length, storage: 'sb' };
+  const meta = Object.assign({}, linhas[0].metadata || {});
+  /* Lançamento antigo guarda um objeto único em vez de lista — mesma
+     armadilha que o painel de anexos do app já trata. */
+  const lista = Array.isArray(meta[campo]) ? meta[campo].slice()
+              : (meta[campo] ? [meta[campo]] : []);
+  lista.push(ponteiro);
+  meta[campo] = lista;
+  meta.eventos = (Array.isArray(meta.eventos) ? meta.eventos : []).concat([{
+    a: 1, t: new Date().toISOString(),
+    d: (campo === 'comprovante' ? 'Comprovante anexado' : 'Documento anexado') + ' · ' + nome
+  }]).slice(-ING_EV_MAX);
+
+  const rPat = await fetch(env.SUPABASE_URL +
+    `/rest/v1/extrato_lancamentos?org_id=eq.${org}&local_id=eq.${localId}`, {
+      method: 'PATCH',
+      headers: Object.assign({ 'content-type':'application/json', Prefer:'return=minimal' }, base),
+      body: JSON.stringify({ metadata: meta })
+    });
+  if(!rPat.ok) return ruim('Supabase recusou a gravação: ' + (await rPat.text()).slice(0, 200), 502);
+
+  return Response.json({ ok:true, localId, campo, anexo: ponteiro, anexosNaLinha: lista.length });
+}
+
 export default {
   async fetch(request, env, ctx){
     const url = new URL(request.url);
@@ -795,6 +908,41 @@ export default {
        O Worker busca o XML (servidor não tem CORS), extrai título, link e
        data, e devolve JSON. Nada do cliente entra na requisição — a lista de
        feeds é fixa aqui, então ninguém usa isto como proxy pra outra coisa. */
+    /* ── Extrato de fora da aba ──────────────────────────────────────
+       Criar o lançamento e pendurar o documento nele, sem navegador. A
+       trava é o `FK_INGEST_TOKEN`; sem ele as duas respondem 401 e pronto.
+
+       Ficam ANTES das rotas de sessão porque não usam sessão nenhuma: quem
+       chama aqui é uma máquina, não uma aba logada. */
+    if(url.pathname === '/api/extrato/lancamento' && request.method === 'POST'){
+      if(!ingestAutorizado(request, env))
+        return Response.json({ ok:false, erro:'não autorizado' }, { status:401 });
+      let corpo;
+      try{ corpo = await request.json(); }
+      catch(_){ return Response.json({ ok:false, erro:'corpo inválido' }, { status:400 }); }
+      /* Conferência antes de gravar: lançamento sem data, sem valor ou sem
+         descrição entra no Extrato como linha que ninguém reconhece depois. */
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(String(corpo.data || '')))
+        return Response.json({ ok:false, erro:'data obrigatória, no formato AAAA-MM-DD' }, { status:400 });
+      if(corpo.dataVencimento && !/^\d{4}-\d{2}-\d{2}$/.test(String(corpo.dataVencimento)))
+        return Response.json({ ok:false, erro:'dataVencimento no formato AAAA-MM-DD' }, { status:400 });
+      if(!(Math.abs(Number(corpo.valor)) > 0))
+        return Response.json({ ok:false, erro:'valor obrigatório e diferente de zero' }, { status:400 });
+      if(!String(corpo.descricao || '').trim())
+        return Response.json({ ok:false, erro:'descrição obrigatória' }, { status:400 });
+      try{
+        const l = await criarLancamento(env, corpo, corpo.criadoPor || 'api');
+        return Response.json({ ok:true, localId: l.local_id, lancamento: l });
+      }catch(e){
+        return Response.json({ ok:false, erro: String(e && e.message || e).slice(0,200) }, { status:502 });
+      }
+    }
+    if(url.pathname === '/api/extrato/anexo' && request.method === 'POST'){
+      if(!ingestAutorizado(request, env))
+        return Response.json({ ok:false, erro:'não autorizado' }, { status:401 });
+      return anexarDocumento(request, env);
+    }
+
     if(url.pathname === '/api/noticias') return noticiasMercado(request, env, ctx);
     if(url.pathname === '/api/noticias/cafe') return cafeNoticias(request, env);
     if(url.pathname === '/api/cotacoes') return cotacoesFita(request, env);

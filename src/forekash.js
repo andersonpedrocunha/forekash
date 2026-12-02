@@ -893,13 +893,29 @@ export async function criarLancamento(env, dados, quem){
     Authorization: 'Bearer ' + env.SUPABASE_SERVICE_KEY,
     'content-type': 'application/json'
   };
+  /* O NÚMERO É COMPARTILHADO COM OS IGNORADOS.
+
+     No app, `_extRecalcNextId` tira o próximo id do maior entre lançamentos
+     E ignorados — são a mesma sequência, e o comentário de lá explica por
+     quê: "um id de ignorado poderia ser reemitido depois de um fetch e
+     sobrescrever registro existente". Aqui só se olhava os lançamentos, e o
+     laço de repetição não salvava: ele retenta em conflito de chave, e o
+     choque com um ignorado não é conflito nenhum no banco — só vira dano
+     depois, no navegador, quando as duas listas voltam juntas. */
   for(let tentativa = 0; tentativa < 4; tentativa++){
-    const r0 = await fetch(env.SUPABASE_URL +
-      `/rest/v1/extrato_lancamentos?org_id=eq.${org}&select=local_id&order=local_id.desc&limit=1`,
-      { headers: base });
-    if(!r0.ok) throw new Error('Supabase leu mal o último id: ' + r0.status);
-    const topo = await r0.json();
-    const proximo = ((topo[0] && topo[0].local_id) || 0) + 1 + tentativa;
+    const topos = await Promise.all(['extrato_lancamentos', 'extrato_ignorados'].map(t =>
+      fetch(env.SUPABASE_URL +
+        `/rest/v1/${t}?org_id=eq.${org}&select=local_id&order=local_id.desc&limit=1`,
+        { headers: base })));
+    if(!topos[0].ok) throw new Error('Supabase leu mal o último id: ' + topos[0].status);
+    let maior = 0;
+    for(const r0 of topos){
+      if(!r0.ok) continue;                 // ignorados pode nem existir nesta org
+      const topo = await r0.json();
+      const n = (topo[0] && parseInt(topo[0].local_id, 10)) || 0;
+      if(n > maior) maior = n;
+    }
+    const proximo = maior + 1 + tentativa;
 
     const linha = {
       org_id: org,
@@ -914,22 +930,31 @@ export async function criarLancamento(env, dados, quem){
          a baixa continua vindo do extrato, como em todo o resto do app. */
       status: 'pendente',
       tipo: dados.tipo === 'ganho' ? 'ganho' : 'gasto',
-      importado_de: 'slack',          // dá pra auditar ou desfazer em bloco
+      /* Documento e nota vêm do papel que originou o lançamento — o número do
+         boleto, a competência da nota. Quem lança pelo Slack não os tem na
+         mão e manda vazio; quem lança a partir do PDF, sim. */
+      numero_documento: dados.numeroDocumento || null,
+      notas: dados.notas || null,
+      importado_de: dados.origem || 'slack',   // dá pra auditar ou desfazer em bloco
       /* `eventos` no mesmo formato do app (`{a:1, d, t}` — `a:1` marca o que o
          sistema fez, não o que alguém escreveu). Sem isto, lançamento que
          nasce pelo Slack abre com o Histórico vazio, e o único caminho em que
          ninguém digitou os números é justamente o que mais precisa dizer de
          onde veio. */
-      metadata: {
+      metadata: Object.assign({
         criadoPor: quem || 'slack',
         criadoEm: new Date().toISOString(),
+        /* `dataVencimento` mora no metadata porque não é coluna. O app lê
+           `dataVencimento || data` em toda parte; sem ela, o lançamento
+           existe mas vence no dia em que foi criado. */
+        dataVencimento: dados.dataVencimento || dados.data,
         eventos: [{
           a: 1,
           t: new Date().toISOString(),
-          d: 'Lançamento criado pelo MR KASH no Slack · ' +
+          d: (dados.nascidoDe || 'Lançamento criado pelo MR KASH no Slack') + ' · ' +
              (dados.tipo === 'ganho' ? 'a receber' : 'a pagar') + ' · em aberto'
         }]
-      }
+      }, dados.metadata || {})
     };
     const r = await fetch(env.SUPABASE_URL + '/rest/v1/extrato_lancamentos', {
       method: 'POST',
