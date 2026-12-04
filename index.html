@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796403447"/>
+  <meta name="fk-build" content="forekash-v1796407275"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -65487,7 +65487,7 @@ async function cloudVendedoresFetch(){
   try {
     const { data, error } = await window.sb
       .from('vendedores')
-      .select('local_id, nome, regras, ajustes, metadata')
+      .select('local_id, nome, regras, ajustes, metadata, updated_at')
       .eq('org_id', orgId)
       .order('local_id');
     if (error) { console.warn('[FK] vend fetch erro:', error.message); return; }
@@ -65501,7 +65501,7 @@ async function cloudVendedoresFetch(){
     }
 
     vendedores.lista = data.map(_vendFromRow);
-    try{ _fkSemearAssin('vendedores', vendedores.lista, _vendToRow, orgId); }catch(_){}
+    try{ _fkSemearAssin('vendedores', vendedores.lista, _vendToRow, orgId, data); }catch(_){}
     vendedores.nextId = Math.max(0, ...vendedores.lista.map(v => v.id || 0)) + 1;
     try { localStorage.setItem(VEND_KEY, JSON.stringify(vendedores)); } catch(_){}
     try { if (typeof vendedoresRender === 'function') vendedoresRender(); } catch(_){}
@@ -74866,13 +74866,13 @@ async function cloudCartoesFetch(){
     // Fetch paralelo das 3 tabelas
     const [resCart, resFat, resLanc] = await Promise.all([
       window.sb.from('cartoes')
-        .select('local_id, nome, banco, bandeira, ultimos4, dia_fechamento, dia_vencimento, limite, cor, ativo, data')
+        .select('local_id, nome, banco, bandeira, ultimos4, dia_fechamento, dia_vencimento, limite, cor, ativo, data, updated_at')
         .eq('org_id', orgId).order('local_id'),
       window.sb.from('cartao_faturas')
-        .select('local_id, cartao_local_id, mes_ref, status, valor_total, valor_pago, data_vencimento, data')
+        .select('local_id, cartao_local_id, mes_ref, status, valor_total, valor_pago, data_vencimento, data, updated_at')
         .eq('org_id', orgId).order('local_id'),
       _sbTudo('cartao_lancamentos',
-        'local_id, cartao_local_id, fatura_local_id, data_compra, valor, descricao, parcela, parcelas, data',
+        'local_id, cartao_local_id, fatura_local_id, data_compra, valor, descricao, parcela, parcelas, data, updated_at',
         orgId)
     ]);
     if (resCart.error) { console.warn('[FK] cart fetch erro:', resCart.error.message); return; }
@@ -74896,9 +74896,9 @@ async function cloudCartoesFetch(){
     /* Mesma guarda do Extrato. Foi aqui que 433 lancamentos de cartao sumiram
        em 28/10/2026, por um sync que decidia sozinho o que a nuvem tinha. */
     try{
-      _fkSemearAssin('cartoes',            cartoes.list,        _cartToRow,   orgId);
-      _fkSemearAssin('cartao_faturas',     cartoes.faturas,     _faturaToRow, orgId);
-      _fkSemearAssin('cartao_lancamentos', cartoes.lancamentos, _lancToRow,   orgId);
+      _fkSemearAssin('cartoes',            cartoes.list,        _cartToRow,   orgId, resCart.data);
+      _fkSemearAssin('cartao_faturas',     cartoes.faturas,     _faturaToRow, orgId, resFat.data);
+      _fkSemearAssin('cartao_lancamentos', cartoes.lancamentos, _lancToRow,   orgId, resLanc.data);
     }catch(_){}
     cartoes.nextCartaoId = Math.max(0, ...cartoes.list.map(c => c.id || 0)) + 1;
     cartoes.nextFaturaId = Math.max(0, ...cartoes.faturas.map(f => f.id || 0)) + 1;
@@ -75182,7 +75182,41 @@ function _fkAssinatura(o){
    Chamar SEMPRE com as linhas como vieram da nuvem, antes dos consertos que o
    modulo faz em cima delas: o que o app corrigir fica com assinatura
    diferente e sobe, que e o certo. */
-function _fkSemearAssin(tableName, linhas, toRowFn, orgId){
+/* O QUE A NUVEM TINHA QUANDO OLHAMOS.
+
+   tabela -> Map(local_id -> `updated_at` que ESTA aba viu). Preenchido na carga
+   e depois de cada gravação nossa. É a referência da guarda de versão: se o
+   `updated_at` na nuvem não é mais esse, alguém escreveu depois de nós, e subir
+   por cima apagaria o trabalho dessa pessoa sem avisar ninguém. */
+const _FK_SYNC_VISTO = new Map();
+
+/* Tabelas com `updated_at`. `extrato_ignorados` não tem a coluna, e lá a guarda
+   fica inativa de propósito: é lista de descarte, não tem o que perder. */
+const _FK_TEM_UPDATED = new Set(['extrato_lancamentos', 'cartoes', 'cartao_faturas',
+                                 'cartao_lancamentos', 'vendedores']);
+
+/* A aba está velha e insiste em escrever. Não dá pra resolver sozinho - quem
+   decide é quem está olhando -, então o aviso fica na tela e não some. */
+function fkSyncConflito(tableName, ids){
+  try{
+    let el = document.getElementById('fk-conflito-aviso');
+    if(!el){
+      el = document.createElement('div');
+      el.id = 'fk-conflito-aviso';
+      el.className = 'fk-nuvem-aviso';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = '<b>Esta aba está desatualizada.</b> '
+      + ids.length + ' registro(s) de <code>' + tableName + '</code> mudaram na nuvem '
+      + 'depois que esta página carregou. Não foram sobrescritos: '
+      + ids.slice(0, 6).join(', ') + (ids.length > 6 ? '…' : '')
+      + ' <button type="button" onclick="location.reload()">recarregar</button>';
+    el.hidden = false;
+  }catch(_){}
+}
+try{ window.fkSyncConflito = fkSyncConflito; }catch(_){}
+
+function _fkSemearAssin(tableName, linhas, toRowFn, orgId, brutas){
   if(!tableName || !Array.isArray(linhas) || typeof toRowFn !== 'function') return 0;
   const memo = _FK_SYNC_ASSIN.get(tableName) || new Map();
   let n = 0;
@@ -75200,6 +75234,17 @@ function _fkSemearAssin(tableName, linhas, toRowFn, orgId){
      "ja sincronizada" sem nada dentro, e a nuvem vazia precisa receber o que
      existe no navegador - caminho que os modulos tratam logo acima. */
   if(n) _FK_SYNC_ASSIN.set(tableName, memo);
+  /* As linhas CRUAS da nuvem, com `updated_at`. Sem esta marca a guarda não
+     tem contra o que comparar, e o primeiro sync depois do F5 - justamente o
+     perigoso - passaria livre. */
+  if(Array.isArray(brutas) && brutas.length){
+    const visto = _FK_SYNC_VISTO.get(tableName) || new Map();
+    let v = 0;
+    for(const b of brutas){
+      if(b && b.local_id != null && b.updated_at){ visto.set(b.local_id, b.updated_at); v++; }
+    }
+    if(v) _FK_SYNC_VISTO.set(tableName, visto);
+  }
   return n;
 }
 try{ window._fkSemearAssin = _fkSemearAssin; }catch(_){}
@@ -75212,13 +75257,15 @@ async function _cloudSyncTable(tableName, localRows, toRowFn, orgId){
      a lista local também vinha truncada de um fetch sem página, o delete
      limpava o excedente. Foi assim que 433 lançamentos de cartão sumiram em
      28/10/2026. Decisão de exclusão exige leitura completa. */
+  const _temUpd = _FK_TEM_UPDATED.has(tableName);
   const cloudRows = [];
   {
     const PAG = 1000;
     let de = 0;
     while (true) {
       const { data, error } = await window.sb
-        .from(tableName).select('id, local_id').eq('org_id', orgId)
+        .from(tableName).select(_temUpd ? 'id, local_id, updated_at' : 'id, local_id')
+        .eq('org_id', orgId)
         .order('id').range(de, de + PAG - 1);
       if (error) throw error;
       if (!data || !data.length) break;
@@ -75234,12 +75281,48 @@ async function _cloudSyncTable(tableName, localRows, toRowFn, orgId){
     const _memo = _FK_SYNC_ASSIN.get(tableName);
     const _primeira = !_memo;
     _assinNovas = new Map();
-    const toUpsert = [];
+    let toUpsert = [];
     for(const row of _todas){
       const a = _fkAssinatura(row);
       if(a != null) _assinNovas.set(row.local_id, a);
       if(_primeira || a == null || _memo.get(row.local_id) !== a) toUpsert.push(row);
     }
+    /* ── GUARDA DE VERSÃO ──────────────────────────────────────────────
+       Até aqui a decisão era só "mudou aqui dentro?". Faltava a outra
+       metade: "e mudou LÁ, desde que eu olhei?". Sem ela quem escreve por
+       último vence, mesmo escrevendo dado velho - foi assim que uma
+       conciliação inteira do BB voltou a pendente em 04/12/2026, e antes
+       disso que 433 lançamentos de cartão sumiram.
+
+       Linha em conflito NÃO sobe, e também sai de `_assinNovas`: deixá-la
+       lá a marcaria como sincronizada, e a alteração local sumiria em
+       silêncio no próximo sync. Fora do mapa, ela é tentada de novo toda
+       vez e o aviso continua na tela até alguém recarregar. */
+    const _visto = _FK_SYNC_VISTO.get(tableName);
+    let _paraSubir = toUpsert;
+    if(_temUpd && _visto && _visto.size){
+      const _naNuvem = new Map();
+      for(const r of cloudRows) if(r && r.local_id != null) _naNuvem.set(r.local_id, r.updated_at);
+      const _conflitos = [];
+      _paraSubir = [];
+      for(const row of toUpsert){
+        const antes = _visto.get(row.local_id);
+        const agora = _naNuvem.get(row.local_id);
+        if(antes && agora && agora !== antes){
+          _conflitos.push(row.local_id);
+          _assinNovas.delete(row.local_id);
+          continue;
+        }
+        _paraSubir.push(row);
+      }
+      if(_conflitos.length){
+        try{ console.warn('[FK] ' + tableName + ': ' + _conflitos.length
+          + ' linha(s) mudaram na nuvem depois desta carga e NÃO foram sobrescritas:',
+          _conflitos); }catch(_){}
+        fkSyncConflito(tableName, _conflitos);
+      }
+    }
+    toUpsert = _paraSubir;
     if(!_primeira){
       try{ console.log('[FK] ' + tableName + ': subindo ' + toUpsert.length
         + ' de ' + _todas.length + ' linha(s)'); }catch(_){}
@@ -75259,9 +75342,17 @@ async function _cloudSyncTable(tableName, localRows, toRowFn, orgId){
         if (batch.length && bytes + sz > LIMITE_LOTE) break;   // fecha o lote
         batch.push(row); bytes += sz; i++;
       }
-      const { error: upErr } = await window.sb
-        .from(tableName).upsert(batch, { onConflict: 'org_id,local_id' });
+      const { data: _volta, error: upErr } = await window.sb
+        .from(tableName).upsert(batch, { onConflict: 'org_id,local_id' })
+        .select(_temUpd ? 'local_id, updated_at' : 'local_id');
       if (upErr) throw upErr;
+      /* A gravação move o `updated_at`. Sem registrar o novo, a própria
+         escrita desta aba viraria conflito no sync seguinte. */
+      if(_temUpd && Array.isArray(_volta) && _volta.length){
+        const visto2 = _FK_SYNC_VISTO.get(tableName) || new Map();
+        for(const r of _volta) if(r && r.local_id != null && r.updated_at) visto2.set(r.local_id, r.updated_at);
+        _FK_SYNC_VISTO.set(tableName, visto2);
+      }
     }
     /* Só aqui: nenhum `throw` aconteceu, então a nuvem tem o que foi enviado
        e o que já estava marcado de antes. */
@@ -82854,7 +82945,10 @@ async function cloudExtratoFetch(){
        Se o servidor não devolver contagem, cai no laço antigo — é lento, mas
        nunca traz dado pela metade.                                         */
     const PAGE = 1000;
-    const COLS = 'local_id, data, valor, descricao, categoria, contraparte, conta, status, tipo, centro_custo_id, numero_documento, data_pagamento, notas, importado_de, metadata';
+    /* `updated_at` não vira campo do lançamento: serve só pra guarda de
+       versão saber o que esta aba viu. `_extFromRow` ignora colunas que não
+       conhece, então ele não entra no estado. */
+    const COLS = 'local_id, data, valor, descricao, categoria, contraparte, conta, status, tipo, centro_custo_id, numero_documento, data_pagamento, notas, importado_de, metadata, updated_at';
     const pagina = (ini) => window.sb
       .from('extrato_lancamentos')
       .select(COLS)
@@ -82925,7 +83019,7 @@ async function cloudExtratoFetch(){
     /* Antes do resgate de anexo e dos consertos de historico logo abaixo:
        estas linhas sao a nuvem, e o que for mexido depois sobe sozinho. */
     try{
-      const _sem = _fkSemearAssin('extrato_lancamentos', daNuvem, _extToRow, orgId);
+      const _sem = _fkSemearAssin('extrato_lancamentos', daNuvem, _extToRow, orgId, allRows);
       if(_sem) console.log('[FK] extrato: ' + _sem + ' assinatura(s) semeadas da nuvem');
     }catch(_){}
     const idsNuvem = new Set(daNuvem.map(l => l.id));

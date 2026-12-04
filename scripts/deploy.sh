@@ -21,6 +21,12 @@ node scripts/check-funcoes.js || { echo "abortado: código engolido por comentá
 # erro de sintaxe, e a Receita recusa com uma mensagem que não aponta a causa.
 node scripts/check-nan.js || { echo "abortado: NaN escondido na DPS"; exit 1; }
 
+# Saldo de conta que não bate com o extrato não dá erro em lugar nenhum: sai
+# como um número com cara de certo. Três defeitos assim conviveram meses na
+# conta de Disponibilidades até a conciliação de nov/26 encostar cinco contas
+# em extratos reais.
+node scripts/check-saldos.js || { echo "abortado: saldo de conta não bate com o extrato"; exit 1; }
+
 ./scripts/bump.sh
 VER="$(cat version.txt)"
 
