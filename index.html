@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796396716"/>
+  <meta name="fk-build" content="forekash-v1796403233"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -113326,13 +113326,29 @@ function _dispoFmtDate(s){
       lados: SAI de `conta` e ENTRA em `contraparte`. Aplicar 220 mil no
       CDB é −220 mil na CC e +220 mil no CDB. Com o sinal fixo, o CDB — que
       se move só por transferência — era subtraído nas duas pontas. */
+/* QUE DIA O DINHEIRO ANDOU.
+
+   `data` e a competencia do lancamento: quando a nota foi emitida, quando a
+   parcela venceu. Nao e quando o dinheiro entrou ou saiu da conta. O cambio
+   BMH-017 tem data 29/10 e so liquidou em 17/11 - contado pela competencia ele
+   somava em outubro um dinheiro que o banco so viu em novembro, e as duas
+   pontas erravam por 158.353,28 em sentidos opostos.
+
+   Saldo de conta e caixa: anda na data da BAIXA. Sem baixa cai em `data`, que
+   e o caso dos lancamentos antigos vindos da migracao, onde a propria data ja
+   e a do caixa. */
+function _dispoDataCaixa(l){
+  const d = l && l.dataPagamento;
+  return (d && String(d).length >= 10) ? String(d).slice(0,10)
+                                       : String((l && l.data) || '');
+}
 function dispoMovimentacoes(contaNome, ymDe, ymAte){
   if(typeof extratoData === 'undefined' || !extratoData || !Array.isArray(extratoData.lancamentos)) return 0;
   if(!contaNome) return 0;
   let total = 0;
   for(const l of extratoData.lancamentos){
     if(!l || !l.data || l.status !== 'pago') continue;
-    const lYm = l.data.slice(0,7);
+    const lYm = _dispoDataCaixa(l).slice(0,7);
     if(lYm < ymDe || lYm > ymAte) continue;
     /* Caixa, não bruto. Retencao e imposto que o cliente recolhe no lugar da
        empresa: sai da nota e nunca passa pela conta. Somar `l.valor` inflava o
@@ -113470,9 +113486,10 @@ function dispoMovimentacoesApos(contaNome, deData, ateYm, ateData){
   let total = 0;
   for(const l of extratoData.lancamentos){
     if(!l || !l.data || l.status !== 'pago') continue;
-    if(l.data <= corte) continue;
-    if(fimDia && l.data > fimDia) continue;
-    if(l.data.slice(0,7) > ateYm) continue;
+    const dCx = _dispoDataCaixa(l);
+    if(dCx <= corte) continue;
+    if(fimDia && dCx > fimDia) continue;
+    if(dCx.slice(0,7) > ateYm) continue;
     /* Caixa, não bruto. Retencao e imposto que o cliente recolhe no lugar da
        empresa: sai da nota e nunca passa pela conta. Somar `l.valor` inflava o
        saldo da conta pelo valor retido - e este e justamente o numero que se
