@@ -870,6 +870,93 @@ async function anexarDocumento(request, env){
   return Response.json({ ok:true, localId, campo, anexo: ponteiro, anexosNaLinha: lista.length });
 }
 
+/* EXTRATO BANCÁRIO PRA ABA CONTADOR.
+
+   Não dá pra reaproveitar o `anexarDocumento`: lá o arquivo pendura num
+   lançamento e cai em `{org}/documento/`. Extrato não pertence a lançamento
+   nenhum — ele pertence a um MÊS e a uma CONTA, mora em
+   `{org}/extrato/{ym}/` e se registra no blob `contador`, em `extratos[ym]`,
+   que é de onde a aba monta a lista que vai pro contador.
+
+   O `tipo` do OFX fica vazio de propósito: é assim que estão os registros
+   que vieram da migração do Notion, e a aba usa esse campo pra decidir se
+   abre no navegador ou só baixa. OFX não se abre, se baixa. */
+async function anexarExtratoContador(request, env){
+  const org  = env.FOREKASH_ORG_ID;
+  const base = { apikey: env.SUPABASE_SERVICE_KEY,
+                 Authorization: 'Bearer ' + env.SUPABASE_SERVICE_KEY };
+  const ruim = (erro, status) => Response.json({ ok:false, erro }, { status });
+
+  const ym = (request.headers.get('x-fk-ym') || '').trim();
+  if(!/^\d{4}-\d{2}$/.test(ym)) return ruim('x-fk-ym: use AAAA-MM', 400);
+
+  let nome;
+  try{ nome = decodeURIComponent(request.headers.get('x-fk-nome') || '').trim(); }
+  catch(_){ return ruim('x-fk-nome mal codificado', 400); }
+  if(!nome) return ruim('x-fk-nome ausente', 400);
+
+  let banco;
+  try{ banco = decodeURIComponent(request.headers.get('x-fk-banco') || '').trim(); }
+  catch(_){ return ruim('x-fk-banco mal codificado', 400); }
+  if(!banco) return ruim('x-fk-banco ausente (rótulo da conta)', 400);
+
+  const contaId = (request.headers.get('x-fk-conta-id') || '').trim();
+  if(!/^\d+$/.test(contaId)) return ruim('x-fk-conta-id ausente ou inválido', 400);
+
+  const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if(!ING_TIPOS.test(tipo)) return ruim('tipo não aceito: ' + (tipo || '(vazio)'), 415);
+
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if(!bytes.length)           return ruim('corpo vazio', 400);
+  if(bytes.length > ING_TETO) return ruim('arquivo acima de 25 MB', 413);
+
+  /* O BLOB PRIMEIRO, como no `anexarDocumento`: subir o arquivo pra depois
+     descobrir que o blob não existe deixa órfão no bucket. */
+  const rBlob = await fetch(env.SUPABASE_URL +
+    `/rest/v1/module_blobs?org_id=eq.${org}&module=eq.contador&select=data`, { headers: base });
+  if(!rBlob.ok) return ruim('Supabase recusou a leitura do contador: ' + rBlob.status, 502);
+  const linhas = await rBlob.json();
+  const dados  = (linhas[0] && linhas[0].data) || {};
+
+  const caminho = org + '/extrato/' + ym + '/' + Date.now() + '-' +
+                  Math.random().toString(36).slice(2, 8) + '-' + ingSlug(nome);
+  const rUp = await fetch(env.SUPABASE_URL + '/storage/v1/object/anexos/' + caminho, {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': tipo, 'cache-control': '3600' }, base),
+    body: bytes
+  });
+  if(!rUp.ok) return ruim('o bucket recusou: ' + (await rUp.text()).slice(0, 200), 502);
+
+  const registro = {
+    em: new Date().toISOString().slice(0, 10),
+    nome, path: caminho,
+    tipo: /\.ofx$/i.test(nome) ? '' : tipo,
+    banco, origem: 'api', contaId,
+    dataUrl: null, tamanho: bytes.length,
+    contaDetectada: true
+  };
+
+  const extratos = Object.assign({}, dados.extratos || {});
+  const doMes = Array.isArray(extratos[ym]) ? extratos[ym].slice() : [];
+  /* Mesmo nome no mesmo mês é reenvio, não segundo documento: troca o
+     registro em vez de empilhar dois que o contador teria que desempatar. */
+  const iguais = doMes.findIndex(x => x && x.nome === nome);
+  if(iguais >= 0) doMes[iguais] = registro; else doMes.push(registro);
+  extratos[ym] = doMes;
+
+  const rPut = await fetch(env.SUPABASE_URL + '/rest/v1/module_blobs?on_conflict=org_id,module', {
+    method: 'POST',
+    headers: Object.assign({ 'content-type':'application/json',
+                             Prefer:'resolution=merge-duplicates' }, base),
+    body: JSON.stringify({ org_id: org, module: 'contador',
+                           data: Object.assign({}, dados, { extratos }) })
+  });
+  if(!rPut.ok) return ruim('Supabase recusou a gravação: ' + (await rPut.text()).slice(0, 200), 502);
+
+  return Response.json({ ok:true, ym, extrato: registro, noMes: doMes.length,
+                         substituiu: iguais >= 0 });
+}
+
 export default {
   async fetch(request, env, ctx){
     const url = new URL(request.url);
@@ -954,6 +1041,11 @@ export default {
       if(!ingestAutorizado(request, env))
         return Response.json({ ok:false, erro:'não autorizado' }, { status:401 });
       return anexarDocumento(request, env);
+    }
+    if(url.pathname === '/api/contador/extrato' && request.method === 'POST'){
+      if(!ingestAutorizado(request, env))
+        return Response.json({ ok:false, erro:'não autorizado' }, { status:401 });
+      return anexarExtratoContador(request, env);
     }
 
     if(url.pathname === '/api/noticias') return noticiasMercado(request, env, ctx);
