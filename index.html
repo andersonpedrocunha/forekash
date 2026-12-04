@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796403233"/>
+  <meta name="fk-build" content="forekash-v1796403447"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -65501,6 +65501,7 @@ async function cloudVendedoresFetch(){
     }
 
     vendedores.lista = data.map(_vendFromRow);
+    try{ _fkSemearAssin('vendedores', vendedores.lista, _vendToRow, orgId); }catch(_){}
     vendedores.nextId = Math.max(0, ...vendedores.lista.map(v => v.id || 0)) + 1;
     try { localStorage.setItem(VEND_KEY, JSON.stringify(vendedores)); } catch(_){}
     try { if (typeof vendedoresRender === 'function') vendedoresRender(); } catch(_){}
@@ -74892,6 +74893,13 @@ async function cloudCartoesFetch(){
     cartoes.list        = (resCart.data || []).map(_cartFromRow);
     cartoes.faturas     = (resFat.data  || []).map(_faturaFromRow);
     cartoes.lancamentos = (resLanc.data || []).map(_lancFromRow);
+    /* Mesma guarda do Extrato. Foi aqui que 433 lancamentos de cartao sumiram
+       em 28/10/2026, por um sync que decidia sozinho o que a nuvem tinha. */
+    try{
+      _fkSemearAssin('cartoes',            cartoes.list,        _cartToRow,   orgId);
+      _fkSemearAssin('cartao_faturas',     cartoes.faturas,     _faturaToRow, orgId);
+      _fkSemearAssin('cartao_lancamentos', cartoes.lancamentos, _lancToRow,   orgId);
+    }catch(_){}
     cartoes.nextCartaoId = Math.max(0, ...cartoes.list.map(c => c.id || 0)) + 1;
     cartoes.nextFaturaId = Math.max(0, ...cartoes.faturas.map(f => f.id || 0)) + 1;
     cartoes.nextLancId   = Math.max(0, ...cartoes.lancamentos.map(l => l.id || 0)) + 1;
@@ -75156,6 +75164,45 @@ function _fkAssinatura(o){
   for(let i = 0; i < s.length; i++) h = (((h << 5) + h) ^ s.charCodeAt(i)) >>> 0;
   return h.toString(36) + ':' + s.length;
 }
+
+/* SEMEIA O QUE JA VEIO DA NUVEM.
+
+   `_FK_SYNC_ASSIN` mora na memoria da aba, entao o F5 zera o mapa. Sem mapa,
+   `_cloudSyncTable` entende "primeira vez" e sobe a tabela INTEIRA - e como o
+   upsert nao olha versao, a aba recem-carregada escrevia por cima de tudo que
+   tivesse mudado na nuvem enquanto ela estava fechada. Foi assim que uma
+   conciliacao inteira do BB (17 lancamentos, baixas e valores) voltou a
+   pendente em 04/12/2026, e nao foi a primeira vez.
+
+   O conserto nao e travar a subida: e lembrar. A carga acabou de trazer estas
+   linhas da nuvem, entao para ELAS local e nuvem sao a mesma coisa, e nao ha
+   o que subir. Guardando a assinatura delas aqui, o primeiro sync depois do
+   F5 sobe so o que o usuario de fato mexeu.
+
+   Chamar SEMPRE com as linhas como vieram da nuvem, antes dos consertos que o
+   modulo faz em cima delas: o que o app corrigir fica com assinatura
+   diferente e sobe, que e o certo. */
+function _fkSemearAssin(tableName, linhas, toRowFn, orgId){
+  if(!tableName || !Array.isArray(linhas) || typeof toRowFn !== 'function') return 0;
+  const memo = _FK_SYNC_ASSIN.get(tableName) || new Map();
+  let n = 0;
+  for(const l of linhas){
+    if(!l) continue;
+    let row;
+    try{ row = toRowFn(l, orgId); }catch(_){ continue; }
+    if(!row || row.local_id == null) continue;
+    const a = _fkAssinatura(row);
+    if(a == null) continue;        /* nao serializou: que suba, como sempre */
+    memo.set(row.local_id, a);
+    n++;
+  }
+  /* So publica o mapa se ele tem conteudo. Mapa vazio marcaria a tabela como
+     "ja sincronizada" sem nada dentro, e a nuvem vazia precisa receber o que
+     existe no navegador - caminho que os modulos tratam logo acima. */
+  if(n) _FK_SYNC_ASSIN.set(tableName, memo);
+  return n;
+}
+try{ window._fkSemearAssin = _fkSemearAssin; }catch(_){}
 
 async function _cloudSyncTable(tableName, localRows, toRowFn, orgId){
   /* PAGINA. O PostgREST corta em 1000 linhas por resposta, e esta lista decide
@@ -82875,6 +82922,12 @@ async function cloudExtratoFetch(){
        Preserva o que existe só localmente e devolve pra nuvem. */
     const daNuvem = allRows.map(_extFromRow);
     daNuvem.forEach(l => { if(l) l._naNuvem = true; });
+    /* Antes do resgate de anexo e dos consertos de historico logo abaixo:
+       estas linhas sao a nuvem, e o que for mexido depois sobe sozinho. */
+    try{
+      const _sem = _fkSemearAssin('extrato_lancamentos', daNuvem, _extToRow, orgId);
+      if(_sem) console.log('[FK] extrato: ' + _sem + ' assinatura(s) semeadas da nuvem');
+    }catch(_){}
     const idsNuvem = new Set(daNuvem.map(l => l.id));
     const ausentes = (extratoData.lancamentos || []).filter(l => l && !idsNuvem.has(l.id));
     /* Duas coisas MUITO diferentes caíam no mesmo balde:
