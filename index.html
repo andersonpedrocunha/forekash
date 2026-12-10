@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796934057"/>
+  <meta name="fk-build" content="forekash-v1796934279"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -47942,15 +47942,38 @@ function flxSaldoInicialMesVal(year){
 }
 
 // Agregados (mês a mês)
+/* ══ A MESMA CONTA QUE A TABELA FAZ ════════════════════════════════════════
+   O render soma, no custo, o Parcelamento de Impostos e as secoes
+   personalizadas (Custos Operacionais, Resultado Financeiro) — e soma os
+   Ajustes de Caixa no saldo do mes. Estas funcoes paravam em
+   folha+despesas+emprestimos+impostos e ignoravam o resto.
+
+   Quem lia a tabela via um numero; quem herdava o fechamento do ano via
+   outro. Em dez/2026 a diferenca era exatamente os R$ 7.706,73 do
+   parcelamento, e 2027 nascia com esse tanto a mais do que o proprio
+   Demonstrativo mostrava no mes anterior.                                   */
 function flxCustoTotalMes(year, mIdx){
-  return flxFolhaMes(year,mIdx) + flxDespesasMes(year,mIdx)
-       + flxEmprestimosMes(year,mIdx) + flxImpostoMes(year,mIdx);
+  let tot = flxFolhaMes(year,mIdx) + flxDespesasMes(year,mIdx)
+          + flxEmprestimosMes(year,mIdx) + flxImpostoMes(year,mIdx);
+  try{ if(typeof flxImpParcelamentoMes === 'function')
+         tot += flxImpParcelamentoMes(year, mIdx) || 0; }catch(_){}
+  /* Sinal '-' na secao vira custo: o render subtrai o valor custom, que ja
+     vem negativo. Mesma conta aqui, mesmo sinal. */
+  try{ if(typeof flxCustomSecaoMes === 'function'){
+         tot -= flxCustomSecaoMes('custos_op',  year, mIdx) || 0;
+         tot -= flxCustomSecaoMes('financeiro', year, mIdx) || 0;
+       } }catch(_){}
+  return tot;
 }
 function flxResultadoMes(year, mIdx){
   return flxReceitaMes(year,mIdx) - flxCustoTotalMes(year,mIdx);
 }
 function flxSaldoMesVal(year, mIdx){
-  return flxResultadoMes(year,mIdx) + flxCreditoMes(year,mIdx) + flxOutrasMes(year,mIdx) - flxOutrasDespMes(year,mIdx);
+  let v = flxResultadoMes(year,mIdx) + flxCreditoMes(year,mIdx)
+        + flxOutrasMes(year,mIdx) - flxOutrasDespMes(year,mIdx);
+  try{ if(typeof flxCustomSecaoMes === 'function')
+         v += flxCustomSecaoMes('ajustes_caixa', year, mIdx) || 0; }catch(_){}
+  return v;
 }
 
 // ───── Render ─────
