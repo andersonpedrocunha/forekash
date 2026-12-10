@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796933196"/>
+  <meta name="fk-build" content="forekash-v1796933918"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -49568,8 +49568,16 @@ function flxChildRowsDespesas(year, ctx){
   }
 
   const base = _estProjBase();
-  const porMedia = (base === '3' || base === '6');
-  const janela = base === '3' ? 3 : (base === '6' ? 6 : 0);
+  /* ══ ANO SEM MES FECHADO NAO TEM MEDIA ═══════════════════════════════════
+     `mediaDe` so olha meses fechados DO ANO. Num ano inteiramente futuro nao
+     existe nenhum, entao ela devolvia 0 para toda categoria, as linhas filhas
+     caiam no `if(soma <= 0) continue` e o detalhe abria vazio — enquanto a
+     linha-mae seguia somando a estrutura de custos, que nao passa por aqui.
+     Dois numeros para a mesma despesa na mesma tela, e o de baixo zerado.
+     Sem mes fechado a media nao tem de onde sair: o plano e a unica base. */
+  const temFechado = fechado.some(Boolean);
+  const porMedia = (base === '3' || base === '6') && temFechado;
+  const janela = porMedia ? (base === '3' ? 3 : 6) : 0;
   const mediaDe = (cat) => {
     if(!janela) return 0;
     const meses = [];
