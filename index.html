@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796933918"/>
+  <meta name="fk-build" content="forekash-v1796934057"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -47857,6 +47857,20 @@ function flxSaldoInicialVal(year){
   const v = fluxo.saldoInicial[year];
   // Se o usuário setou manualmente, respeita.
   if(v !== undefined && v !== '') return parseFloat(v) || 0;
+  /* ══ O ANO COMECA ONDE O ANTERIOR TERMINOU ═══════════════════════════════
+     Disponibilidades guarda o fechamento de cada MES. O saldo inicial de um
+     ano e o fechamento de DEZEMBRO do ano anterior — dezembro inteiro dentro.
+     Indo direto a Disponibilidades, 2027 nascia no ultimo saldo DECLARADO
+     (novembro, porque dezembro ainda nao fechou) e perdia um mes de
+     movimento no caminho.
+     So vale quando o ano anterior tem base propria: sem isso a heranca seria
+     um numero sintetizado em cima de outro, e ai Disponibilidades e melhor. */
+  const _ant  = String(parseInt(year, 10) - 1);
+  const _vAnt = (fluxo.saldoInicial || {})[_ant];
+  if(_vAnt !== undefined && _vAnt !== ''){
+    const _h = flxSaldoHerdado(year);
+    if(_h != null) return _h;
+  }
   // Senão, tenta puxar de Disponibilidades automaticamente — no mês escolhido
   const auto = flxSaldoInicialDeDispo(year, flxSaldoInicialMesVal(year));
   if(auto != null) return auto;
@@ -47911,6 +47925,11 @@ function flxSaldoHerdado(year, _prof){
 function flxSaldoEhHerdado(year){
   const v = fluxo && fluxo.saldoInicial ? fluxo.saldoInicial[year] : undefined;
   if(v !== undefined && v !== '') return false;
+  /* Mesma ordem de flxSaldoInicialVal, senao o selo diz "de Disponibilidades"
+     num numero que veio da heranca. */
+  const ant  = String(parseInt(year, 10) - 1);
+  const vAnt = (fluxo && fluxo.saldoInicial) ? fluxo.saldoInicial[ant] : undefined;
+  if(vAnt !== undefined && vAnt !== '' && flxSaldoHerdado(year) != null) return true;
   if(flxSaldoInicialDeDispo(year, flxSaldoInicialMesVal(year)) != null) return false;
   return flxSaldoHerdado(year) != null;
 }
