@@ -22,7 +22,7 @@
   <meta name="theme-color" content="#0F172A"/>
   <!-- Reescrito por scripts/bump.sh a cada deploy. Serve pra conferir, no DOM,
        qual build o navegador realmente carregou — o cache já enganou a gente. -->
-  <meta name="fk-build" content="forekash-v1796932732"/>
+  <meta name="fk-build" content="forekash-v1796933196"/>
 
   <!-- ═══════ PWA · Web App Manifest inline (data URI) ═══════
        Permite "Adicionar à Tela de Início" no celular sem precisar
@@ -47823,7 +47823,30 @@ function flxSaldoInicialDeDispo(year, mIdx){
       total += parseFloat(c.saldoInicial) || 0;
       contas++;
     } else {
-      const s = dispoCalcSaldoEsperado(c, ymPrev);
+      /* ══ O DECLARADO MANDA ════════════════════════════════════════════
+         `dispoCalcSaldoEsperado` reconstroi o saldo somando lancamento por
+         lancamento desde 31/12/2025. Isso so vale onde o Extrato ja foi
+         conciliado — e onde nao foi, o erro entra inteiro na base do Fluxo
+         do ano, que e justamente o numero que nao pode estar errado.
+         O saldo mensal que ele digita em Disponibilidades vem do extrato do
+         banco: esse manda. O calculado fica de reserva, para o mes que
+         ainda nao tem valor declarado.                                   */
+      let s = null;
+      const dec = c.saldos || {};
+      if(dec[ymPrev] != null && dec[ymPrev] !== '' && isFinite(parseFloat(dec[ymPrev]))){
+        s = parseFloat(dec[ymPrev]);
+      } else {
+        /* Sem o mes exato, usa o ultimo declarado ANTES dele — melhor um
+           saldo real de um mes atras do que um calculado que acumulou todo
+           desencontro do ano. */
+        let melhor = null;
+        for(const k in dec){
+          if(k > ymPrev) continue;
+          if(dec[k] == null || dec[k] === '' || !isFinite(parseFloat(dec[k]))) continue;
+          if(melhor === null || k > melhor) melhor = k;
+        }
+        s = (melhor !== null) ? parseFloat(dec[melhor]) : dispoCalcSaldoEsperado(c, ymPrev);
+      }
       if(s != null){ total += s; contas++; }
     }
   }
@@ -172939,15 +172962,27 @@ function _fkCurvaDesenha(ano, linha){
   if(_fkCurvaAba === 'result'){ vals = (linha.resultado || []).slice(0,12); acumulado = false; }
   else if(_fkCurvaAba === 'ebitda'){ vals = (linha.ebitda || []).slice(0,12); acumulado = false; }
   else { vals = linha.saldoFinal.slice(0,12); acumulado = true; }
-  while(vals.length < 12) vals.push(0);
-  vals = vals.map(v => Math.round((parseFloat(v) || 0) * 100) / 100);
+  while(vals.length < 12) vals.push(acumulado ? null : 0);
+  /* ══ null NAO E ZERO ════════════════════════════════════════════════════
+     Mes anterior a ancora do saldo inicial vem `null`: nao existe saldo
+     declarado ainda. O `|| 0` de antes transformava os onze em zero, e a
+     curva virava uma reta rente ao eixo com um degrau no ultimo mes — mais
+     a faixa anunciando "menor saldo do ano: R$ 0,00", que e a ausencia
+     sendo lida como numero. Null segue null e o Chart.js pula o ponto
+     (os dois datasets ja vem com spanGaps:false).                         */
+  vals = vals.map(v => {
+    const n = parseFloat(v);
+    if(v == null || v === '' || !isFinite(n)) return acumulado ? null : 0;
+    return Math.round(n * 100) / 100;
+  });
 
   /* A faixa de leitura muda com a aba: no caixa interessa QUANDO vira; nos
      outros dois, quantos meses ficaram no vermelho e qual o pior. */
   const faixa = document.getElementById('fk-curva-faixa');
   if(faixa){
-    const negs = vals.filter(v => v < 0).length;
-    const pior = vals.reduce((a,b) => Math.min(a,b), 0);
+    const comValor = vals.filter(v => v != null);
+    const negs = comValor.filter(v => v < 0).length;
+    const pior = comValor.length ? Math.min.apply(null, comValor) : 0;
     if(acumulado){
       let vira = -1;
       for(let i = 0; i < vals.length; i++){ if(vals[i] < 0){ vira = i; break; } }
@@ -172955,7 +172990,7 @@ function _fkCurvaDesenha(ano, linha){
       faixa.innerHTML = vira >= 0
         ? ('<b>O caixa vira negativo em ' + meses[vira] + '</b><span>pior momento: ' + fmtBRL(pior) + '</span>')
         : ('<b>O caixa não fica negativo em nenhum mês de ' + ano + '</b><span>menor saldo do ano: '
-           + fmtBRL(Math.min.apply(null, vals)) + '</span>');
+           + fmtBRL(pior) + '</span>');
     } else {
       const soma = vals.reduce((a,b) => a+b, 0);
       faixa.className = 'fk-curva-faixa ' + (negs ? 'ruim' : 'bom');
@@ -173061,8 +173096,10 @@ function _fkCurvaDesenha(ano, linha){
     const pos = vals.map(v => v >= 0 ? v : null);
     const neg = vals.map(v => v <  0 ? v : null);
     for(let i = 0; i < vals.length; i++){
-      if(pos[i] === null && (vals[i-1] >= 0 || vals[i+1] >= 0)) pos[i] = vals[i];
-      if(neg[i] === null && (vals[i-1] < 0  || vals[i+1] < 0))  neg[i] = vals[i];
+      if(vals[i] == null) continue;   // sem saldo declarado: nao faz ponte
+      const ant = vals[i-1], dep = vals[i+1];
+      if(pos[i] === null && ((ant != null && ant >= 0) || (dep != null && dep >= 0))) pos[i] = vals[i];
+      if(neg[i] === null && ((ant != null && ant <  0) || (dep != null && dep <  0))) neg[i] = vals[i];
     }
     const corLinha = (neg2) => (c) => {
       const i = c.p0DataIndex;
